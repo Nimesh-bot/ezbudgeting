@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Finance Planner — Interactive</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-50 min-h-screen text-gray-800 p-6">
+  <div class="max-w-6xl mx-auto">
+
+    <header class="mb-6">
+      <h1 class="text-3xl font-bold text-center">💸 Finance Planner</h1>
+      <p class="text-center text-sm text-gray-600 mt-1">Initial balance, recurring income (applies from next month), recurring & one-off expenses, inline edit, LocalStorage</p>
+    </header>
+
+    <!-- Controls -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
+      <div class="bg-white p-4 rounded-2xl shadow">
+        <h2 class="font-semibold mb-2">Initial balance</h2>
+        <div id="initialBalanceField" class="flex items-center gap-3">
+          <input id="initialBalance" type="number" placeholder="e.g. 150000" class="border rounded px-3 py-2 w-44"/>
+          <button id="saveBalance" class="bg-green-600 text-white px-4 py-2 rounded">Save</button>
+          <div id="balanceDisplay" class="ml-3 text-green-700 font-medium"></div>
+        </div>
+        <div id="initialBalanceInserted" class="text-sm text-red-700 hidden">
+            Balance has already been saved. Cannot edit anymore. Double click on the table column to edit directly.
+        </div>
+
+        <hr class="my-4"/>
+
+        <h3 class="font-semibold mb-2">Add recurring income (applies from NEXT month)</h3>
+        <div class="flex flex-wrap gap-2 items-center">
+          <input id="recIncomeAmount" type="number" placeholder="Amount (¥)" class="border rounded px-3 py-2 w-44"/>
+          <input id="recIncomeDate" type="date" class="border rounded px-3 py-2"/>
+          <button id="addRecIncome" class="bg-blue-600 text-white px-3 py-2 rounded">Add Recurring Income</button>
+        </div>
+
+        <hr class="my-4"/>
+
+        <h3 class="font-semibold mb-2">Add recurring expense (applies every month)</h3>
+        <div class="flex flex-wrap gap-2 items-center">
+          <input id="defCat" placeholder="Category e.g. Food" class="border rounded px-3 py-2 w-40"/>
+          <input id="defAmt" type="number" placeholder="Amount (¥)" class="border rounded px-3 py-2 w-36"/>
+          <button id="addDefault" class="bg-indigo-600 text-white px-3 py-2 rounded">Add Default</button>
+        </div>
+      </div>
+
+      <div class="bg-white p-4 rounded-2xl shadow">
+        <h3 class="font-semibold mb-2">Add one-off expense (month only)</h3>
+        <div class="flex flex-wrap gap-2 items-center mb-3">
+          <input id="oneCat" placeholder="Category" class="border rounded px-3 py-2 w-40"/>
+          <input id="oneMonth" type="month" class="border rounded px-3 py-2"/>
+          <input id="oneAmt" type="number" placeholder="Amount (¥)" class="border rounded px-3 py-2 w-36"/>
+          <button id="addOneOff" class="bg-yellow-600 text-white px-3 py-2 rounded">Add One-off</button>
+        </div>
+
+        <h3 class="font-semibold mb-2">Add / edit single income for a specific month</h3>
+        <div class="flex flex-wrap gap-2 items-center">
+          <input id="singleIncomeAmt" type="number" placeholder="Amount (¥)" class="border rounded px-3 py-2 w-36"/>
+          <input id="singleIncomeMonth" type="month" class="border rounded px-3 py-2"/>
+          <button id="addSingleIncome" class="bg-rose-600 text-white px-3 py-2 rounded">Set Month Income</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Table actions -->
+    <section class="bg-white p-4 rounded-2xl shadow mb-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div class="flex flex-wrap gap-2 items-center">
+          <button id="addMonthBtn" class="px-3 py-1 border rounded">+ Add Month</button>
+          <button id="resetBtn" class="px-3 py-1 border rounded text-sm">Reset All</button>
+          <button id="exportBtn" class="px-3 py-1 border rounded text-sm">Export JSON</button>
+          <button id="importBtn" class="px-3 py-1 border rounded text-sm">Import JSON</button>
+          <button id="visibilityBtn" class="px-3 py-1 border rounded text-sm bg-gray-200 text-black">Toggle Amount</button>
+          <input id="importFile" type="file" accept="application/json" class="hidden"/>
+        </div>
+        <div class="text-sm text-gray-600">Tip: click any number to edit it inline. Header names are editable.</div>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="min-w-full text-sm">
+          <thead id="thead" class="bg-gray-50"></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    /* =========================
+       State
+       ========================= */
+    let hideAmount = true;
+    /* =========================
+       Data model + LocalStorage
+       ========================= */
+    const LS_KEYS = {
+      BAL: 'fp_initial_balance_v2',
+      RECUR_INC: 'fp_recurring_incomes_v2', // {amount, start: 'YYYY-MM'} start is month when it starts applying
+      INCOME_OVR: 'fp_income_overrides_v2', // {month: 'YYYY-MM', amount}
+      DEFAULTS: 'fp_defaults_v2', // {category, amount}
+      ONEOFFS: 'fp_oneoffs_v2', // {category, month: 'YYYY-MM', amount}
+      MONTHS: 'fp_months_v2' // array of month keys to allow user-added months
+    };
+
+    // load or defaults
+    let initialBalance = Number(localStorage.getItem(LS_KEYS.BAL) || 0);
+    let recurringIncomes = JSON.parse(localStorage.getItem(LS_KEYS.RECUR_INC) || '[]'); 
+    let incomeOverrides = JSON.parse(localStorage.getItem(LS_KEYS.INCOME_OVR) || '[]'); 
+    let defaults = JSON.parse(localStorage.getItem(LS_KEYS.DEFAULTS) || '[]'); 
+    let oneoffs = JSON.parse(localStorage.getItem(LS_KEYS.ONEOFFS) || '[]'); 
+    let monthsList = JSON.parse(localStorage.getItem(LS_KEYS.MONTHS) || 'null');
+
+    function saveAll() {
+      localStorage.setItem(LS_KEYS.BAL, initialBalance);
+      localStorage.setItem(LS_KEYS.RECUR_INC, JSON.stringify(recurringIncomes));
+      localStorage.setItem(LS_KEYS.INCOME_OVR, JSON.stringify(incomeOverrides));
+      localStorage.setItem(LS_KEYS.DEFAULTS, JSON.stringify(defaults));
+      localStorage.setItem(LS_KEYS.ONEOFFS, JSON.stringify(oneoffs));
+      localStorage.setItem(LS_KEYS.MONTHS, JSON.stringify(monthsList));
+    }
+    
+
+    /* =========================
+       Utility date helpers
+       ========================= */
+    function monthKeyFromDate(d) {
+      const dt = new Date(d);
+      const y = dt.getFullYear();
+      const m = String(dt.getMonth() + 1).padStart(2,'0');
+      return `${y}-${m}`; // YYYY-MM
+    }
+    function nextMonthKey(dateOrKey) {
+      let d;
+      if (typeof dateOrKey === 'string' && /^\d{4}-\d{2}$/.test(dateOrKey)) {
+        const [y,m] = dateOrKey.split('-').map(Number);
+        d = new Date(y, m-1 + 1, 1);
+      } else {
+        d = new Date(dateOrKey);
+        d.setMonth(d.getMonth() + 1);
+      }
+      return monthKeyFromDate(d);
+    }
+    function formatLabel(key) {
+      const [y,m] = key.split('-').map(Number);
+      const d = new Date(y, m-1, 1);
+      return d.toLocaleString(undefined, { month: 'short', year: 'numeric' });
+    }
+
+    /* =========================
+       Month generation and control
+       ========================= */
+    function genDefaultMonths(count = 6) {
+      const out = [];
+      const now = new Date();
+      for (let i=0;i<count;i++){
+        const d = new Date(now.getFullYear(), now.getMonth()+i, 1);
+        out.push(monthKeyFromDate(d));
+      }
+      return out;
+    }
+
+    if (!monthsList) monthsList = genDefaultMonths(6);
+
+    // allow adding one month (append next month after last)
+    document.getElementById('addMonthBtn').onclick = () => {
+      const last = monthsList[monthsList.length - 1];
+      const next = nextMonthKey(last);
+      monthsList.push(next);
+      saveAll(); render();
+    };
+
+    /* =========================
+       Add / Edit UI handlers
+       ========================= */
+    // initial balance
+    document.getElementById('saveBalance').onclick = () => {
+      const v = Number(document.getElementById('initialBalance').value);
+      if (isNaN(v)) return alert('Enter a number');
+      initialBalance = v;
+      document.getElementById('initialBalance').value = '';
+      saveAll(); 
+      document.getElementById('initialBalanceField').classList.add('hidden');
+      document.getElementById('initialBalanceInserted').classList.remove('hidden');
+      render();
+    };
+
+    // add recurring income (applies from next month)
+    document.getElementById('addRecIncome').onclick = () => {
+      const amt = Number(document.getElementById('recIncomeAmount').value);
+      const date = document.getElementById('recIncomeDate').value;
+      if (!amt || !date) return alert('Enter amount and date');
+      // start applies from nextMonth of the provided date
+      const start = nextMonthKey(date);
+      recurringIncomes.push({ amount: amt, start });
+      document.getElementById('recIncomeAmount').value = '';
+      document.getElementById('recIncomeDate').value = '';
+      saveAll(); render();
+    };
+
+    // set a single income for a specific month (override)
+    document.getElementById('addSingleIncome').onclick = () => {
+      const amt = Number(document.getElementById('singleIncomeAmt').value);
+      const mon = document.getElementById('singleIncomeMonth').value;
+      if (!amt || !mon) return alert('Enter amount and month');
+      const key = mon;
+      // remove any existing override for that month
+      incomeOverrides = incomeOverrides.filter(i => i.month !== key);
+      incomeOverrides.push({ month: key, amount: amt });
+      document.getElementById('singleIncomeAmt').value = '';
+      document.getElementById('singleIncomeMonth').value = '';
+      saveAll(); render();
+    };
+
+    // add recurring default expense
+    document.getElementById('addDefault').onclick = () => {
+      const c = document.getElementById('defCat').value.trim();
+      const a = Number(document.getElementById('defAmt').value);
+      if (!c || !a) return alert('Enter category and amount');
+      // if category exists, update it
+      const idx = defaults.findIndex(d => d.category === c);
+      if (idx >= 0) defaults[idx].amount = a;
+      else defaults.push({ category: c, amount: a });
+      document.getElementById('defCat').value = '';
+      document.getElementById('defAmt').value = '';
+      saveAll(); render();
+    };
+
+    // add one-off
+    document.getElementById('addOneOff').onclick = () => {
+      const c = document.getElementById('oneCat').value.trim();
+      const m = document.getElementById('oneMonth').value;
+      const a = Number(document.getElementById('oneAmt').value);
+      if (!c || !m || !a) return alert('Enter category, month and amount');
+      oneoffs.push({ category: c, month: m, amount: a });
+      document.getElementById('oneCat').value = '';
+      document.getElementById('oneMonth').value = '';
+      document.getElementById('oneAmt').value = '';
+      saveAll(); render();
+    };
+
+    // toggle visibility
+    document.getElementById('visibilityBtn').onclick = () => {
+      hideAmount = !hideAmount;
+      render();
+    };
+
+    // export/import/reset
+    document.getElementById('exportBtn').onclick = () => {
+      const payload = {
+        initialBalance, recurringIncomes, incomeOverrides, defaults, oneoffs, monthsList
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'finance_planner_export.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    };
+    document.getElementById('importBtn').onclick = () => document.getElementById('importFile').click();
+    document.getElementById('importFile').onchange = (ev) => {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const r = new FileReader();
+      r.onload = () => {
+        try {
+          const obj = JSON.parse(r.result);
+          if (!confirm('Replace existing data with imported data?')) return;
+          initialBalance = obj.initialBalance || 0;
+          recurringIncomes = obj.recurringIncomes || [];
+          incomeOverrides = obj.incomeOverrides || [];
+          defaults = obj.defaults || [];
+          oneoffs = obj.oneoffs || [];
+          monthsList = obj.monthsList || genDefaultMonths(6);
+          saveAll(); render();
+        } catch (e) { alert('Invalid JSON'); }
+      };
+      r.readAsText(f);
+      ev.target.value = '';
+    };
+    document.getElementById('resetBtn').onclick = () => {
+      if (!confirm('Clear ALL saved data?')) return;
+      localStorage.removeItem(LS_KEYS.BAL);
+      localStorage.removeItem(LS_KEYS.RECUR_INC);
+      localStorage.removeItem(LS_KEYS.INCOME_OVR);
+      localStorage.removeItem(LS_KEYS.DEFAULTS);
+      localStorage.removeItem(LS_KEYS.ONEOFFS);
+      localStorage.removeItem(LS_KEYS.MONTHS);
+      initialBalance = 0; recurringIncomes = []; incomeOverrides = []; defaults = []; oneoffs = []; monthsList = genDefaultMonths(6);
+      render();
+    };
+
+    /* =========================
+       Calculation + Rendering
+       ========================= */
+    // get union of categories (defaults + oneoffs)
+    function allCategories() {
+      const s = new Set();
+      defaults.forEach(d => s.add(d.category));
+      oneoffs.forEach(o => s.add(o.category));
+      return Array.from(s);
+    }
+
+    // determine income for given month:
+    // priority: incomeOverrides.month -> sum of recurringIncomes where start <= month
+    function incomeForMonth(monthKey) {
+      const ov = incomeOverrides.find(i => i.month === monthKey);
+      if (ov) return ov.amount;
+      // sum recurring incomes that started on or before this month
+      return recurringIncomes
+        .filter(r => r.start <= monthKey)
+        .reduce((a,b) => a + b.amount, 0);
+    }
+
+    function expenseValueForMonthCategory(monthKey, category) {
+      // check oneoffs for that month+category
+      const o = oneoffs.find(x => x.month === monthKey && x.category === category);
+      if (o) return o.amount;
+      // check default recurring
+      const d = defaults.find(x => x.category === category);
+      if (d) return d.amount;
+      return null; // means no value for that month/category
+    }
+
+    function render() {
+      const thead = document.getElementById('thead');
+      const tbody = document.getElementById('tbody');
+      thead.innerHTML = '';
+      tbody.innerHTML = '';
+
+      const categories = allCategories();
+
+      // hide/show initial balance field
+      const initialBalanceField = document.getElementById('initialBalanceField');
+      const initialBalanceInserted = document.getElementById('initialBalanceInserted');
+        if (initialBalance !== 0) {
+            initialBalanceField.classList.add('hidden');
+            initialBalanceInserted.classList.remove('hidden');
+        } else {
+            initialBalanceField.classList.remove('hidden');
+            initialBalanceInserted.classList.add('hidden');
+        }
+
+      // build header row
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<th class="p-2 border">Month</th><th class="p-2 border">Income</th>`;
+      categories.forEach(cat => {
+        const th = document.createElement('th');
+        th.className = 'p-2 border';
+        th.innerHTML = `<span class="cat-header inline-block cursor-pointer" data-cat="${cat}">${cat}</span>
+                        <button class="ml-2 text-xs px-1 py-0.5 border delete-cat" data-cat="${cat}">Del</button>`;
+        tr.appendChild(th);
+      });
+      tr.innerHTML += `<th class="p-2 border">Total Exp</th><th class="p-2 border">Running Balance</th>`;
+      thead.appendChild(tr);
+
+      // attach header listeners after append
+      setTimeout(attachHeaderListeners, 0);
+      setTimeout(attachDeleteCatListeners, 0);
+
+      // build rows
+      let rolling = Number(initialBalance) || 0;
+
+      monthsList.forEach(monthKey => {
+        const row = document.createElement('tr');
+        row.className = 'hover:bg-gray-50';
+
+        // Month label
+        row.innerHTML = `<td class="border p-2">${formatLabel(monthKey)}</td>`;
+
+        // Income cell (clickable)
+        const inc = incomeForMonth(monthKey);
+        row.innerHTML += `<td class="border p-2"><span class="cell income-cell cursor-pointer" data-month="${monthKey}">${hideAmount? '・・・・' : '¥' + inc.toLocaleString()}</span></td>`;
+
+        // categories
+        let totalExp = 0;
+        categories.forEach(cat => {
+          const val = expenseValueForMonthCategory(monthKey, cat);
+          const display = (val === null) ? '-' : `¥${Number(val).toLocaleString()}`;
+          if (val) totalExp += Number(val);
+          row.innerHTML += `<td class="border p-2"><span class="cell cat-cell cursor-pointer" data-cat="${cat}" data-month="${monthKey}">${display}</span></td>`;
+        });
+
+        rolling += inc - totalExp;
+        row.innerHTML += `<td class="border p-2">¥${totalExp.toLocaleString()}</td>`;
+        row.innerHTML += `<td class="border p-2 font-semibold ${rolling >= 0 ? 'text-green-600' : 'text-red-600'}">${hideAmount ? '・・・・' : '¥ ' + rolling.toLocaleString()}</td>`;
+
+        tbody.appendChild(row);
+      });
+
+      attachCellListeners();
+    }
+
+    /* =========================
+       Inline editing behaviors
+       ========================= */
+    function attachCellListeners() {
+      document.querySelectorAll('.cell').forEach(el => {
+        el.onclick = () => startEditCell(el);
+      });
+    }
+
+    function startEditCell(el) {
+      const isIncome = el.classList.contains('income-cell');
+      const month = el.dataset.month;
+      const cat = el.dataset.cat; // undefined for income
+
+      // get current numeric value (strip non-digits)
+      const raw = el.innerText.trim();
+      const num = raw === '-' ? '' : raw.replace(/[^0-9\-]/g,'');
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.value = num;
+      input.className = 'border rounded px-2 py-1 w-36';
+
+      // Save logic:
+      const save = () => {
+        const v = input.value === '' ? null : Number(input.value);
+        if (isIncome) {
+          // set income override for that month (if null -> remove override)
+          incomeOverrides = incomeOverrides.filter(i => i.month !== month);
+          if (v !== null && !isNaN(v)) incomeOverrides.push({ month, amount: v });
+        } else {
+          // set one-off for that category & month (if null -> remove oneoff so default applies)
+          oneoffs = oneoffs.filter(o => !(o.month === month && o.category === cat));
+          if (v !== null && !isNaN(v)) oneoffs.push({ category: cat, month, amount: v });
+        }
+        saveAll(); render();
+      };
+
+      input.onblur = save;
+      input.onkeydown = (ev) => {
+        if (ev.key === 'Enter') input.blur();
+        if (ev.key === 'Escape') render();
+      };
+
+      el.innerHTML = '';
+      el.appendChild(input);
+      input.focus();
+    }
+
+    /* =========================
+       Header edit & delete category
+       ========================= */
+    function attachHeaderListeners() {
+      document.querySelectorAll('.cat-header').forEach(el => {
+        el.onclick = () => {
+          const cat = el.dataset.cat;
+          const input = document.createElement('input');
+          input.type = 'text';
+          input.value = cat;
+          input.className = 'border rounded px-2 py-1 w-40';
+          input.onblur = () => {
+            const newName = input.value.trim();
+            if (!newName) return render();
+            if (newName === cat) return render();
+            // rename in defaults and oneoffs
+            defaults = defaults.map(d => d.category === cat ? { ...d, category: newName } : d);
+            oneoffs = oneoffs.map(o => o.category === cat ? { ...o, category: newName } : o);
+            saveAll(); render();
+          };
+          input.onkeydown = ev => { if (ev.key === 'Enter') input.blur(); if (ev.key === 'Escape') render(); };
+          el.innerHTML = '';
+          el.appendChild(input);
+          input.focus();
+        };
+      });
+    }
+
+    function attachDeleteCatListeners() {
+      document.querySelectorAll('.delete-cat').forEach(btn => {
+        btn.onclick = () => {
+          const cat = btn.dataset.cat;
+          if (!confirm(`Delete category "${cat}" from defaults and all one-offs?`)) return;
+          defaults = defaults.filter(d => d.category !== cat);
+          oneoffs = oneoffs.filter(o => o.category !== cat);
+          saveAll(); render();
+        };
+      });
+    }
+
+    /* =========================
+       Init render
+       ========================= */
+    render();
+  </script>
+</body>
+</html>
